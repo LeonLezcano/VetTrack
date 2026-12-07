@@ -347,7 +347,21 @@ const waAlert = WhatsAppVetNotifier.generateWithholdingAlertLink({
 assert(waAlert.includes('Feedlot%20Los%20Altos'), 'Capa 5.7: Enlace de alerta incluye nombre del establecimiento');
 assert(waAlert.includes('BLOQUEADO'), 'Capa 5.8: Enlace de alerta destaca estado bloqueado');
 
-// 5.5 Invariante Batería Obligatoria >= 50 Tests
+// 5.5 Cloud-First Sync (Regla #23)
+const vtCalls = { getAll: 0, create: 0 };
+const vtRemote = new Map();
+const vtAdapter = {
+  async getAll() { vtCalls.getAll++; return Array.from(vtRemote.values()); },
+  async create(_col, data, id) { vtCalls.create++; vtRemote.set(id, data); }
+};
+const vtCache = new VetTrackCache('cloud_vet_');
+vtCache.configureRemote({ adapter: vtAdapter, uid: 'uid-vet-1' });
+vtCache.set('act-cloud-1', { number: 'ACT-99' });
+await new Promise(r => setTimeout(r, 10));
+const vtSync = await vtCache.syncWithCloud();
+assert(vtSync.source === 'cloud' && vtCalls.create >= 1 && vtCalls.getAll >= 1, 'Capa 5.10: Cloud-First (Regla #23) VetTrackCache sincroniza con adaptador remoto');
+
+// 5.6 Invariante Batería Obligatoria >= 50 Tests
 assert(passed >= 50, `Capa 5.9: Batería obligatoria ≥ 50 tests cumplida (Ejecutadas: ${passed})`);
 
 console.log('\n======================================================');

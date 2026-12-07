@@ -8,6 +8,8 @@
  * - Cola Outbox FIFO para actas sanitarias firmadas sin señal de telefonía.
  */
 
+import { CloudFirstFirestoreSyncEngine } from './cloudSync.engine.js';
+
 export class VetTrackCache {
   /**
    * @param {string} [storagePrefix='vettrack_']
@@ -15,6 +17,12 @@ export class VetTrackCache {
   constructor(storagePrefix = 'vettrack_') {
     this.prefix = storagePrefix;
     this.memoryStore = new Map();
+    this.tombstones = new Set();
+    this.remote = { adapter: null, uid: null, collectionName: 'vettrack_records' };
+  }
+
+  configureRemote({ adapter, uid, collectionName = 'vettrack_records' } = {}) {
+    this.remote = { adapter: adapter || null, uid: uid || null, collectionName };
   }
 
   /**
@@ -36,14 +44,50 @@ export class VetTrackCache {
   set(key, value) {
     const serialized = JSON.stringify(value);
     const fullKey = this.prefix + key;
+    this.memoryStore.set(fullKey, serialized);
     if (this._isLocalStorageAvailable()) {
       try {
         window.localStorage.setItem(fullKey, serialized);
-        return true;
       } catch (_) {}
     }
-    this.memoryStore.set(fullKey, serialized);
+    if (this.remote.adapter && this.remote.uid) {
+      void CloudFirstFirestoreSyncEngine.upsertDedicated({
+        adapter: this.remote.adapter,
+        uid: this.remote.uid,
+        collectionName: this.remote.collectionName,
+        ownerField: 'ownerId',
+        item: { id: key, payload: value, updatedAt: new Date().toISOString() },
+        schemaVersion: 1
+      });
+    }
     return true;
+  }
+
+  async syncWithCloud() {
+    const localItems = [];
+    for (const [fullKey, raw] of this.memoryStore.entries()) {
+      const key = fullKey.startsWith(this.prefix) ? fullKey.slice(this.prefix.length) : fullKey;
+      try {
+        localItems.push({ id: key, payload: JSON.parse(raw) });
+      } catch (_) {}
+    }
+    const res = await CloudFirstFirestoreSyncEngine.syncDedicatedCollection({
+      adapter: this.remote.adapter,
+      uid: this.remote.uid,
+      collectionName: this.remote.collectionName,
+      ownerField: 'ownerId',
+      localItems,
+      tombstones: this.tombstones,
+      schemaVersion: 1
+    });
+    if (res.source === 'cloud') {
+      for (const item of res.items) {
+        if (item?.id && item.payload !== undefined) {
+          this.memoryStore.set(this.prefix + item.id, JSON.stringify(item.payload));
+        }
+      }
+    }
+    return res;
   }
 
   /**
